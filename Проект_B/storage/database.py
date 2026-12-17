@@ -1,18 +1,15 @@
 import json
 import sqlite3
-from datetime import datetime
 from typing import List, Optional, Tuple
-from core import SessionSlot, ScheduleCalculator, ConcurrencyError, OverlapError
+from core import SessionSlot, ScheduleCalculator, OverlapError
 
 DEFAULT_DB_FILE = "cinema_b.db"
-
 
 class Database:
     def __init__(self, db_path: str = DEFAULT_DB_FILE):
         self.conn = sqlite3.connect(db_path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON;")
-        self.conn.execute("PRAGMA journal_mode = WAL;")
         self.init_schema()
         self.seed_demo_data()
 
@@ -45,9 +42,7 @@ class Database:
                     program_date TEXT NOT NULL,
                     start_time TEXT NOT NULL,
                     status TEXT NOT NULL,
-                    version INTEGER NOT NULL DEFAULT 1,
-                    source_request_no TEXT,
-                    day_summary_json TEXT
+                    source_request_no TEXT
                 );
                 CREATE TABLE IF NOT EXISTS program_items (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -59,19 +54,8 @@ class Database:
                     start_at TEXT NOT NULL,
                     end_at TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS audit_log (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    program_id INTEGER NOT NULL,
-                    program_code TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    basis TEXT NOT NULL,
-                    details TEXT,
-                    snapshot_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
                 CREATE INDEX IF NOT EXISTS idx_programs_hall_status ON programs(hall_id, status);
                 CREATE INDEX IF NOT EXISTS idx_items_program_time ON program_items(program_id, start_at, end_at);
-                CREATE INDEX IF NOT EXISTS idx_audit_program ON audit_log(program_id);
             """)
 
     def seed_demo_data(self):
@@ -115,6 +99,7 @@ class Database:
         candidate_items: List[SessionSlot],
         exclude_program_id: Optional[int] = None,
     ) -> List[dict]:
+        """Ф-01: Проверка пересечений сеансов одного зала за полночь."""
         if not candidate_items:
             return []
 
@@ -146,40 +131,17 @@ class Database:
                     })
         return conflicts
 
-    def _write_audit(self, cur: sqlite3.Cursor, program_id: int, code: str, action: str, basis: str, details: str):
-        prog = cur.execute("SELECT * FROM programs WHERE id = ?", (program_id,)).fetchone()
-        items = cur.execute("""
-            SELECT pi.*, m.title AS movie_title
-            FROM program_items pi
-            JOIN movies m ON m.id = pi.movie_id
-            WHERE pi.program_id = ?
-            ORDER BY pi.position
-        """, (program_id,)).fetchall()
-
-        snapshot = {"program": dict(prog), "items": [dict(i) for i in items]}
-        cur.execute("""
-            INSERT INTO audit_log (program_id, program_code, action, basis, details, snapshot_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (
-            program_id, code, action, basis, details,
-            json.dumps(snapshot, ensure_ascii=False, indent=2),
-            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        ))
-
-    def _save_program_in_tx(
+    def save_program(
         self,
-        cur: sqlite3.Cursor,
         program_id: Optional[int],
-        expected_version: Optional[int],
         hall_id: int,
         program_date: str,
         start_time: str,
         items: List[SessionSlot],
         publish: bool,
-        basis: str,
         source_request_no: Optional[str] = None,
     ) -> int:
-        calc_items, day_summary = ScheduleCalculator.calculate(program_date, start_time, items)
+        calc_items, _ = ScheduleCalculator.calculate(program_date, start_time, items)
 
         if publish:
             conflicts = self.find_overlaps(hall_id, calc_items, exclude_program_id=program_id)
@@ -192,63 +154,41 @@ class Database:
 
         new_status = "PUBLISHED" if publish else "DRAFT"
 
-        if program_id is None:
-            next_num = cur.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM programs").fetchone()[0]
-            code = f"PRG-{next_num:04d}"
-            cur.execute("""
-                INSERT INTO programs (code, hall_id, program_date, start_time, status, version, source_request_no, day_summary_json)
-                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-            """, (code, hall_id, program_date, start_time, new_status, source_request_no, json.dumps(day_summary)))
-            program_id = cur.lastrowid
-            action = "Опубликовано" if publish else "Создан черновик"
-        else:
-            current_row = cur.execute("SELECT code, version, status FROM programs WHERE id = ?", (program_id,)).fetchone()
-            if not current_row:
-                raise ConcurrencyError("Запись была удалена другим пользователем.")
-            if expected_version is not None and current_row["version"] != expected_version:
-                raise ConcurrencyError(
-                    f"Расхождение версий: вы редактировали v{expected_version}, в БД уже v{current_row['version']} ({current_row['status']})."
-                )
-            code = current_row["code"]
-            cur.execute("""
-                UPDATE programs
-                SET hall_id = ?, program_date = ?, start_time = ?, status = ?, version = version + 1, day_summary_json = ?
-                WHERE id = ?
-            """, (hall_id, program_date, start_time, new_status, json.dumps(day_summary), program_id))
-            cur.execute("DELETE FROM program_items WHERE program_id = ?", (program_id,))
-            action = "Изменено и опубликовано" if publish else "Обновлён черновик"
-
-        cur.executemany("""
-            INSERT INTO program_items (program_id, position, movie_id, duration_min, cleanup_min, start_at, end_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, [
-            (program_id, it.position, it.movie_id, it.duration_min, it.cleanup_min, it.start_at, it.end_at)
-            for it in calc_items
-        ])
-
-        if source_request_no:
-            cur.execute("UPDATE requests_a SET status = 'ACCEPTED' WHERE request_no = ?", (source_request_no,))
-
-        self._write_audit(
-            cur, program_id, code, action, basis,
-            f"Сеансов: {len(calc_items)}, правило: {day_summary['rule_version']}, суток: {day_summary['days_passed']}"
-        )
-        return program_id
-
-    def save_program(self, **kwargs) -> int:
-        with self.conn:
-            return self._save_program_in_tx(self.conn.cursor(), **kwargs)
-
-    def cancel_program(self, program_id: int, expected_version: int, reason: str):
         with self.conn:
             cur = self.conn.cursor()
-            row = cur.execute("SELECT code, version FROM programs WHERE id = ?", (program_id,)).fetchone()
-            if not row:
-                raise ConcurrencyError("Программа не найдена.")
-            if row["version"] != expected_version:
-                raise ConcurrencyError(f"Состояние изменилось (ожидалась v{expected_version}, в БД v{row['version']}).")
-            cur.execute("UPDATE programs SET status = 'CANCELLED', version = version + 1 WHERE id = ?", (program_id,))
-            self._write_audit(cur, program_id, row["code"], "Отмена программы", f"Отмена: {reason}", "Слот освобождён")
+            if program_id is None:
+                next_num = cur.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM programs").fetchone()[0]
+                code = f"PRG-{next_num:04d}"
+                cur.execute("""
+                    INSERT INTO programs (code, hall_id, program_date, start_time, status, source_request_no)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (code, hall_id, program_date, start_time, new_status, source_request_no))
+                program_id = cur.lastrowid
+            else:
+                cur.execute("""
+                    UPDATE programs
+                    SET hall_id = ?, program_date = ?, start_time = ?, status = ?
+                    WHERE id = ?
+                """, (hall_id, program_date, start_time, new_status, program_id))
+                cur.execute("DELETE FROM program_items WHERE program_id = ?", (program_id,))
+
+            cur.executemany("""
+                INSERT INTO program_items (program_id, position, movie_id, duration_min, cleanup_min, start_at, end_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, [
+                (program_id, it.position, it.movie_id, it.duration_min, it.cleanup_min, it.start_at, it.end_at)
+                for it in calc_items
+            ])
+
+            if source_request_no:
+                cur.execute("UPDATE requests_a SET status = 'ACCEPTED' WHERE request_no = ?", (source_request_no,))
+
+        return program_id
+
+    def cancel_program(self, program_id: int):
+        """Ф-01: Отмена программы освобождает весь занятый период."""
+        with self.conn:
+            self.conn.execute("UPDATE programs SET status = 'CANCELLED' WHERE id = ?", (program_id,))
 
     def get_programs(self, hall_id: Optional[int] = None, prog_date: str = "", movie_id: Optional[int] = None) -> List[sqlite3.Row]:
         conditions, params = [], []
@@ -286,52 +226,3 @@ class Database:
             ORDER BY pi.position
         """, (program_id,)).fetchall()
         return prog, items
-
-    def preview_copy_dates(self, source_program_id: int, target_dates: List[str]) -> Tuple[List[str], List[dict]]:
-        prog, items = self.get_program_details(source_program_id)
-        if not prog:
-            return [], []
-
-        base_items = [
-            SessionSlot(i["position"], i["movie_id"], i["movie_title"], i["duration_min"], i["cleanup_min"])
-            for i in items
-        ]
-        valid_dates, conflicts_report = [], []
-
-        for d_str in target_dates:
-            calc_items, _ = ScheduleCalculator.calculate(d_str, prog["start_time"], base_items)
-            overlaps = self.find_overlaps(prog["hall_id"], calc_items)
-            if overlaps:
-                conflicts_report.extend(
-                    {"target_date": d_str, "blocking_session": f"{ov['existing_code']} | {ov['existing_session']}"}
-                    for ov in overlaps
-                )
-            else:
-                valid_dates.append(d_str)
-        return valid_dates, conflicts_report
-
-    def execute_copy_dates(self, source_program_id: int, target_dates: List[str]):
-        prog, items = self.get_program_details(source_program_id)
-        base_items = [
-            SessionSlot(i["position"], i["movie_id"], i["movie_title"], i["duration_min"], i["cleanup_min"])
-            for i in items
-        ]
-        with self.conn:
-            cur = self.conn.cursor()
-            for d_str in target_dates:
-                self._save_program_in_tx(
-                    cur=cur,
-                    program_id=None,
-                    expected_version=None,
-                    hall_id=prog["hall_id"],
-                    program_date=d_str,
-                    start_time=prog["start_time"],
-                    items=base_items,
-                    publish=True,
-                    basis=f"Копирование из {prog['code']} (Ф-02)",
-                )
-
-    def get_audit_history(self, program_id: Optional[int] = None) -> List[sqlite3.Row]:
-        if program_id is not None:
-            return self.conn.execute("SELECT * FROM audit_log WHERE program_id = ? ORDER BY id ASC", (program_id,)).fetchall()
-        return self.conn.execute("SELECT * FROM audit_log ORDER BY id DESC").fetchall()

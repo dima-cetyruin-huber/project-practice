@@ -7,7 +7,6 @@ DATE_FMT = "%Y-%m-%d"
 MINUTES_IN_DAY = 1440
 RULE_VERSION = "V1"
 
-
 def _parse_hhmm(value: str) -> Optional[int]:
     if not isinstance(value, str) or len(value) != 5 or value[2] != ":":
         return None
@@ -19,9 +18,8 @@ def _parse_hhmm(value: str) -> Optional[int]:
         return None
     return hh * 60 + mm
 
-
 def calculate_f04(start_time: str, durations: Sequence[int]) -> F04Result:
-    """Ф-04 (V1): Чистый алгоритм расчёта окончания и числа пройденных полуночей."""
+    """Ф-04 (V1): Расчёт времени окончания последнего фильма и пройденных полуночей."""
     start_minutes = _parse_hhmm(start_time)
     if start_minutes is None:
         return F04Result(
@@ -61,21 +59,18 @@ def calculate_f04(start_time: str, durations: Sequence[int]) -> F04Result:
     days_passed = end_total_minutes // MINUTES_IN_DAY
     minute_of_day = end_total_minutes % MINUTES_IN_DAY
 
-    end_time_str = f"{minute_of_day // 60:02d}:{minute_of_day % 60:02d}"
     return F04Result(
         is_success=True,
         rule_version=RULE_VERSION,
-        end_time=end_time_str,
+        end_time=f"{minute_of_day // 60:02d}:{minute_of_day % 60:02d}",
         days_passed=days_passed,
     )
 
-
 class ScheduleCalculator:
-    """Ф-03: Расчёт границ каждого сеанса и итоговой отметки дня с привязкой к датам."""
+    """Ф-03 (V1): Расчёт границ сеансов и итоговой отметки дня без записи в БД."""
 
     @staticmethod
     def calculate(program_date_str: str, start_time_str: str, items: List[SessionSlot]) -> Tuple[List[SessionSlot], dict]:
-        # Валидация через единое ядро Ф-04
         durations = [it.duration_min + it.cleanup_min for it in items]
         f04_res = calculate_f04(start_time_str, durations)
         if not f04_res.is_success:
@@ -105,7 +100,6 @@ class ScheduleCalculator:
             "last_end": calculated_items[-1].end_at if calculated_items else None,
             "end_time_hhmm": f04_res.end_time,
             "days_passed": f04_res.days_passed,
-            "rule_version": f04_res.rule_version,
             "total_sessions": len(calculated_items),
             "crosses_midnight": (f04_res.days_passed or 0) > 0,
         }
