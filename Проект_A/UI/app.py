@@ -3,13 +3,12 @@ from datetime import datetime, timedelta
 from tkinter import messagebox, ttk
 from typing import Dict, Iterable, Sequence, Tuple
 
-from core.calculator import compute_program_timeline, compute_revision_diff, parse_short_dt
+from core.calculator import compute_program_timeline, parse_short_dt
 from core.models import ACADEMIC_YEAR, FilmItem, VariantDraft
 from storage.repository import StorageA
 
 
 def _build_treeview(parent: tk.Misc, columns_spec: Sequence[Tuple[str, str, int]], height: int = 10) -> ttk.Treeview:
-    """Создаёт и настраивает ttk.Treeview по декларативной спецификации колонок."""
     col_ids = [c[0] for c in columns_spec]
     tree = ttk.Treeview(parent, columns=col_ids, show="headings", height=height)
     for cid, heading, width in columns_spec:
@@ -19,7 +18,6 @@ def _build_treeview(parent: tk.Misc, columns_spec: Sequence[Tuple[str, str, int]
 
 
 def _fill_treeview(tree: ttk.Treeview, rows: Iterable[tuple]):
-    """Быстро перезаполняет таблицу."""
     tree.delete(*tree.get_children())
     for row in rows:
         tree.insert("", tk.END, values=row)
@@ -28,9 +26,9 @@ def _fill_treeview(tree: ttk.Treeview, rows: Iterable[tuple]):
 class CuratorCabinetApp(tk.Tk):
     def __init__(self, db_path: str = "cinema_project_a.db"):
         super().__init__()
-        self.title("Проект A — Кабинет куратора показа (V1 + V2)")
-        self.geometry("1220x820")
-        self.minsize(1100, 740)
+        self.title("Проект A — Кабинет куратора показа (V1)")
+        self.geometry("1160x760")
+        self.minsize(1020, 680)
 
         self.db = StorageA(db_path=db_path)
         self.catalog: Dict[str, FilmItem] = self.db.get_catalog_dict()
@@ -71,13 +69,13 @@ class CuratorCabinetApp(tk.Tk):
 
         ttk.Label(top, text=f"Учебный год: {ACADEMIC_YEAR}", font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(0, 16))
 
-        ttk.Label(top, text="Активное дело:", font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT)
+        ttk.Label(top, text="Заявка:", font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT)
         self.case_var = tk.StringVar(value=self.active_case_id)
         self.cb_case = ttk.Combobox(top, textvariable=self.case_var, width=18, state="readonly")
         self.cb_case.pack(side=tk.LEFT, padx=4)
         self.cb_case.bind("<<ComboboxSelected>>", lambda _e: self._on_select_case())
 
-        ttk.Button(top, text="+ Новое дело", command=self._create_new_case).pack(side=tk.LEFT, padx=4)
+        ttk.Button(top, text="+ Новая заявка", command=self._create_new_case).pack(side=tk.LEFT, padx=4)
 
         self.status_banner = ttk.Label(top, text="", foreground="#1b4f72", font=("Segoe UI", 9, "bold"))
         self.status_banner.pack(side=tk.RIGHT)
@@ -92,9 +90,9 @@ class CuratorCabinetApp(tk.Tk):
         self.tab_a4 = ttk.Frame(self.nb, padding=10)
 
         self.nb.add(self.tab_a1, text="A1. Каталог и копии")
-        self.nb.add(self.tab_a2, text="A2. Подборка и лента (Ф-11)")
-        self.nb.add(self.tab_a3, text="A3. Сравнение дат и перестановок")
-        self.nb.add(self.tab_a4, text="A4. Заявки, редакции и возврат (Ф-12/13)")
+        self.nb.add(self.tab_a2, text="A2. Подборка фильмов (Ф-11)")
+        self.nb.add(self.tab_a3, text="A3. Сравнение дат")
+        self.nb.add(self.tab_a4, text="A4. Заявки на показ (Ф-12)")
         self.nb.bind("<<NotebookTabChanged>>", lambda _e: self._refresh_current_tab())
 
         self._build_a1_catalog()
@@ -102,7 +100,7 @@ class CuratorCabinetApp(tk.Tk):
         self._build_a3_compare()
         self._build_a4_requests()
 
-    # --- A1 ---
+    # --- A1. Каталог ---
     def _build_a1_catalog(self):
         flt = ttk.LabelFrame(self.tab_a1, text="Фильтр каталога фильмов", padding=8)
         flt.pack(fill=tk.X, pady=(0, 8))
@@ -175,7 +173,7 @@ class CuratorCabinetApp(tk.Tk):
         self.nb.select(self.tab_a2)
         self._refresh_a2_view()
 
-    # --- A2 ---
+    # --- A2. Подборка фильмов и лента Ф-11 ---
     def _build_a2_builder(self):
         top_ctrl = ttk.LabelFrame(self.tab_a2, text="Параметры подборки (Ф-10 / Ф-12)", padding=8)
         top_ctrl.pack(fill=tk.X, pady=(0, 8))
@@ -189,8 +187,8 @@ class CuratorCabinetApp(tk.Tk):
             top_ctrl, text="Вариант Б (Альтернативный)", variable=self.var_choice, value="B", command=self._switch_variant
         ).grid(row=0, column=2, padx=6)
 
-        ttk.Button(top_ctrl, text="Скопировать А → Б (альтернативная версия)", command=self._clone_a_to_b).grid(
-            row=0, column=3, padx=12
+        ttk.Button(top_ctrl, text="Сохранить А как Вариант Б (альтернативная версия)", command=self._clone_a_to_b).grid(
+            row=0, column=3, columnspan=3, sticky=tk.W, padx=12
         )
 
         ttk.Label(top_ctrl, text="Зал:").grid(row=1, column=0, sticky=tk.W, pady=(8, 0))
@@ -207,7 +205,7 @@ class CuratorCabinetApp(tk.Tk):
         self.deadline_str_var = tk.StringVar(value="02.05 00:15")
         ttk.Entry(top_ctrl, textvariable=self.deadline_str_var, width=16).grid(row=1, column=5, sticky=tk.W, padx=6, pady=(8, 0))
 
-        ttk.Button(top_ctrl, text="Применить параметры и пересчитать", command=self._apply_a2_params).grid(
+        ttk.Button(top_ctrl, text="Применить и пересчитать", command=self._apply_a2_params).grid(
             row=1, column=6, padx=8, pady=(8, 0)
         )
 
@@ -233,21 +231,21 @@ class CuratorCabinetApp(tk.Tk):
         ttk.Button(btn_bar, text="↑ Выше", command=lambda: self._move_film(-1)).pack(side=tk.LEFT, padx=2)
         ttk.Button(btn_bar, text="↓ Ниже", command=lambda: self._move_film(1)).pack(side=tk.LEFT, padx=2)
         ttk.Button(btn_bar, text="Удалить из подборки", command=self._remove_film_a2).pack(side=tk.LEFT, padx=8)
-        ttk.Button(btn_bar, text="Сохранить черновик локально (Ф-13)", command=self._save_local_draft).pack(side=tk.RIGHT)
+        ttk.Button(btn_bar, text="Сохранить черновик локально", command=self._save_local_draft).pack(side=tk.RIGHT)
 
         tl_box = ttk.LabelFrame(
             self.tab_a2,
-            text="Ф-11. Интерактивная лента показа с отметкой полуночи (выбор даты не меняет опубликованную афишу B)",
+            text="Ф-11. Общая лента показа с отметкой полуночи (выбор даты не меняет опубликованную афишу B)",
             padding=8,
         )
         tl_box.pack(fill=tk.X, pady=(8, 0))
 
         sandbox_bar = ttk.Frame(tl_box)
         sandbox_bar.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(sandbox_bar, text="Дата просмотра на ленте (песочница):").pack(side=tk.LEFT)
+        ttk.Label(sandbox_bar, text="Дата просмотра на ленте:").pack(side=tk.LEFT)
         self.preview_date_var = tk.StringVar(value="01.05")
         ttk.Entry(sandbox_bar, textvariable=self.preview_date_var, width=8).pack(side=tk.LEFT, padx=6)
-        ttk.Button(sandbox_bar, text="Сдвинуть ленту на дату", command=self._draw_timeline_canvas).pack(side=tk.LEFT)
+        ttk.Button(sandbox_bar, text="Показать на дату", command=self._draw_timeline_canvas).pack(side=tk.LEFT)
         self.tl_summary_lbl = ttk.Label(sandbox_bar, text="", font=("Segoe UI", 9, "bold"))
         self.tl_summary_lbl.pack(side=tk.RIGHT)
 
@@ -396,11 +394,11 @@ class CuratorCabinetApp(tk.Tk):
             foreground="#1e8449" if status_ok else "#c0392b",
         )
 
-    # --- A3 ---
+    # --- A3. Сравнение дат ---
     def _build_a3_compare(self):
         ttk.Label(
             self.tab_a3,
-            text="Сопоставление окончания Варианта А и Варианта Б с предельным временем и ближайшим сеансом в опубликованной афише B:",
+            text="Сопоставление окончания обеих подборок с предельным временем и ближайшим показом в B:",
             font=("Segoe UI", 10, "bold"),
         ).pack(anchor=tk.W, pady=(0, 8))
 
@@ -419,14 +417,10 @@ class CuratorCabinetApp(tk.Tk):
         choose_bar.pack(fill=tk.X)
         ttk.Label(choose_bar, text="Выберите вариант для передачи в B (отправляется только выбранный):").pack(side=tk.LEFT)
         self.selected_for_b_var = tk.StringVar(value="A")
-        ttk.Radiobutton(choose_bar, text="Вариант А", variable=self.selected_for_b_var, value="A", command=self._refresh_a4_view).pack(
-            side=tk.LEFT, padx=8
-        )
-        ttk.Radiobutton(choose_bar, text="Вариант Б", variable=self.selected_for_b_var, value="B", command=self._refresh_a4_view).pack(
-            side=tk.LEFT, padx=8
-        )
+        ttk.Radiobutton(choose_bar, text="Вариант А", variable=self.selected_for_b_var, value="A").pack(side=tk.LEFT, padx=8)
+        ttk.Radiobutton(choose_bar, text="Вариант Б", variable=self.selected_for_b_var, value="B").pack(side=tk.LEFT, padx=8)
 
-        ttk.Button(choose_bar, text="Перейти к отправке выбранного варианта в A4 →", command=lambda: self.nb.select(self.tab_a4)).pack(
+        ttk.Button(choose_bar, text="Перейти к отправке в A4 →", command=lambda: self.nb.select(self.tab_a4)).pack(
             side=tk.RIGHT
         )
 
@@ -464,59 +458,58 @@ class CuratorCabinetApp(tk.Tk):
         ]
         _fill_treeview(self.tree_a3, rows)
 
-    # --- A4 ---
+    # --- A4. Заявки на показ (V1) ---
     def _build_a4_requests(self):
-        feedback_box = ttk.LabelFrame(self.tab_a4, text="Обратная связь из B и решение C (V2)", padding=8)
-        feedback_box.pack(fill=tk.X, pady=(0, 8))
+        resp_box = ttk.LabelFrame(self.tab_a4, text="Ответ из B (V1: получение ответа и реакция на предложение времени)", padding=8)
+        resp_box.pack(fill=tk.X, pady=(0, 8))
 
-        self.b_feedback_lbl = ttk.Label(feedback_box, text="", foreground="#922b21", font=("Segoe UI", 9, "bold"), wraplength=1050)
-        self.b_feedback_lbl.pack(anchor=tk.W)
+        self.b_response_lbl = ttk.Label(resp_box, text="", foreground="#1b4f72", font=("Segoe UI", 9, "bold"), wraplength=1000)
+        self.b_response_lbl.pack(anchor=tk.W)
 
-        react_bar = ttk.Frame(feedback_box, padding=(0, 6))
+        react_bar = ttk.Frame(resp_box, padding=(0, 6))
         react_bar.pack(fill=tk.X)
-        ttk.Button(react_bar, text="Принять предложенное B новое время", command=self._accept_b_proposed_time).pack(
-            side=tk.LEFT, padx=(0, 8)
-        )
-        ttk.Button(react_bar, text="Сымитировать ответ B: вернуть на исправление", command=self._simulate_b_return).pack(
-            side=tk.LEFT, padx=(0, 8)
-        )
-        ttk.Button(react_bar, text="Сымитировать решение C: Утвердить", command=self._simulate_c_approve).pack(side=tk.LEFT)
+        ttk.Button(
+            react_bar,
+            text="Получить / обновить ответ из B (предложение 22:30)",
+            command=self._simulate_b_proposal,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            react_bar,
+            text="Принять предложенное B время (22:30)",
+            command=self._accept_b_proposed_time,
+        ).pack(side=tk.LEFT)
 
-        diff_box = ttk.LabelFrame(self.tab_a4, text="Сравнение текущей подготовки с предыдущей редакцией (выделение изменений)", padding=8)
-        diff_box.pack(fill=tk.X, pady=(0, 8))
-        self.diff_text = tk.Text(diff_box, height=5, font=("Consolas", 9), bg="#fdfefe")
-        self.diff_text.tag_configure("changed", background="#fcf3cf", foreground="#b7950b", font=("Consolas", 9, "bold"))
-        self.diff_text.pack(fill=tk.X)
-
-        send_bar = ttk.Frame(self.tab_a4, padding=(0, 4))
+        send_bar = ttk.Frame(self.tab_a4, padding=(0, 6))
         send_bar.pack(fill=tk.X)
 
         self.btn_send_b = ttk.Button(
             send_bar,
-            text="Отправить выбранный вариант в B (новая редакция дела)",
+            text="Отправить выбранный вариант в зал (B)",
             command=self._send_to_b_idempotent,
         )
         self.btn_send_b.pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Button(send_bar, text="Отложить отправку (V2: DEFERRED)", command=self._defer_send).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(send_bar, text="Тест двойного клика (2 быстрых нажатия)", command=self._test_double_click).pack(side=tk.RIGHT)
+        ttk.Button(
+            send_bar,
+            text="Тест двойного клика (2 быстрых нажатия)",
+            command=self._test_double_click,
+        ).pack(side=tk.RIGHT)
 
-        hist_box = ttk.LabelFrame(self.tab_a4, text="История редакций дела и JSON-контракт передачи в B", padding=8)
+        hist_box = ttk.LabelFrame(self.tab_a4, text="Переданные команды в B (полные ISO-даты и массив объектов)", padding=8)
         hist_box.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
 
         self.tree_hist = _build_treeview(
             hist_box,
             [
-                ("rev", "Ред.", 45),
-                ("status", "Статус", 100),
-                ("hall", "Зал", 70),
-                ("start", "Старт (ISO)", 135),
-                ("deadline", "Предел (ISO)", 135),
-                ("end", "Окончание", 135),
-                ("key", "Ключ идемпотентности", 180),
-                ("payload", "Массив объектов (JSON)", 320),
+                ("id", "№", 45),
+                ("hall", "Зал", 80),
+                ("start", "Старт (ISO)", 140),
+                ("deadline", "Предел (ISO)", 140),
+                ("end", "Окончание", 140),
+                ("key", "Ключ идемпотентности", 190),
+                ("payload", "Массив объектов (JSON)", 360),
             ],
-            height=7,
+            height=9,
         )
         self.tree_hist.pack(fill=tk.BOTH, expand=True)
 
@@ -528,7 +521,7 @@ class CuratorCabinetApp(tk.Tk):
 
         try:
             v = self.variants[self.selected_for_b_var.get()]
-            created, rev, idem_key = self.db.send_variant_idempotent(
+            created, idem_key = self.db.send_variant_idempotent(
                 case_id=self.active_case_id,
                 sender_code=self.curator_var.get(),
                 variant=v,
@@ -538,10 +531,10 @@ class CuratorCabinetApp(tk.Tk):
             if created:
                 messagebox.showinfo(
                     "Отправлено в B",
-                    f"Дело {self.active_case_id} отправлено в B как редакция №{rev}.\nКлюч идемпотентности: {idem_key}",
+                    f"Заявка {self.active_case_id} передана в B.\nКлюч идемпотентности: {idem_key}",
                 )
             else:
-                self.status_banner.config(text=f"Повторная команда подавлена (ред. №{rev}, идемпотентность Ф-13)")
+                self.status_banner.config(text="Повторная команда подавлена (защита от двойного клика)")
         except ValueError as exc:
             messagebox.showwarning("Ошибка отправки", str(exc))
         finally:
@@ -556,44 +549,26 @@ class CuratorCabinetApp(tk.Tk):
         self._send_to_b_idempotent()
 
     def _save_local_draft(self):
-        self.db.update_case_status(self.active_case_id, "DRAFT")
+        self.db.save_draft(self.active_case_id)
         self._refresh_a4_view()
-        messagebox.showinfo("Черновик", f"Черновик дела {self.active_case_id} сохранён локально.")
+        messagebox.showinfo("Черновик", f"Черновик заявки {self.active_case_id} сохранён локально.")
 
-    def _defer_send(self):
-        self.db.update_case_status(self.active_case_id, "DEFERRED")
+    def _simulate_b_proposal(self):
+        self.db.record_b_response(
+            self.active_case_id,
+            "B (ADM-02): Предложено новое время старта 2026-05-01T22:30 для соблюдения предела 00:15.",
+        )
         self._refresh_a4_view()
-        messagebox.showinfo("Отложенная отправка (V2)", f"Дело {self.active_case_id} переведено в статус DEFERRED.")
 
     def _accept_b_proposed_time(self):
-        c_row = self.db.get_case(self.active_case_id)
-        if not c_row or not c_row["b_proposed_start_iso"]:
-            messagebox.showinfo("Нет предложения", "Для текущего дела нет предложенного времени от B.")
-            return
-        new_start = datetime.fromisoformat(c_row["b_proposed_start_iso"])
+        new_start = datetime(ACADEMIC_YEAR, 5, 1, 22, 30)
         v = self.variants[self.selected_for_b_var.get()]
         shift = new_start - v.start_dt
         v.start_dt = new_start
         v.deadline_dt = v.deadline_dt + shift
         self._switch_variant()
         self._refresh_all()
-
-    def _simulate_b_return(self):
-        self.db.update_case_status(
-            self.active_case_id,
-            "RETURNED",
-            b_comment="B (ADM-02): Требуется корректировка хронометража или перенос старта на 22:30.",
-            b_proposed_start_iso="2026-05-01T22:30",
-        )
-        self._refresh_a4_view()
-
-    def _simulate_c_approve(self):
-        self.db.update_case_status(
-            self.active_case_id,
-            "APPROVED_C",
-            c_decision="C (DIR-01): Утверждено к публикации в афише.",
-        )
-        self._refresh_a4_view()
+        messagebox.showinfo("Время принято", "Новое время старта 01.05 22:30 применено к выбранному варианту.")
 
     def _refresh_a4_view(self):
         self.cb_case["values"] = self.db.list_cases()
@@ -601,44 +576,25 @@ class CuratorCabinetApp(tk.Tk):
         if not c_row:
             return
 
-        self.status_banner.config(text=f"Статус дела {c_row['case_id']}: {c_row['status']} (ред. {c_row['current_rev']})")
-        fb_parts = [
-            p
-            for p in (
-                c_row["b_comment"],
-                f"Предложенный B старт: {c_row['b_proposed_start_iso']}" if c_row["b_proposed_start_iso"] else "",
-                c_row["c_decision"],
-            )
-            if p
-        ]
-        self.b_feedback_lbl.config(text=" | ".join(fb_parts) if fb_parts else "Замечаний нет.")
+        self.status_banner.config(text=f"Статус заявки {c_row['case_id']}: {c_row['status']}")
+        self.b_response_lbl.config(text=c_row["b_response"] or "Ответ от B ещё не получен.")
 
-        revs = self.db.get_revisions(self.active_case_id)
+        cmds = self.db.get_sent_commands(self.active_case_id)
         _fill_treeview(
             self.tree_hist,
             (
                 (
-                    r["rev"],
-                    r["status_at_send"],
-                    r["hall_code"],
-                    r["start_iso"],
-                    r["deadline_iso"],
-                    r["end_iso"],
-                    r["idempotency_key"],
-                    r["items_json"],
+                    cmd["id"],
+                    cmd["hall_code"],
+                    cmd["start_iso"],
+                    cmd["deadline_iso"],
+                    cmd["end_iso"],
+                    cmd["idempotency_key"],
+                    cmd["items_json"],
                 )
-                for r in revs
+                for cmd in cmds
             ),
         )
-
-        self.diff_text.delete("1.0", tk.END)
-        v = self.variants[self.selected_for_b_var.get()]
-        if revs:
-            for name, old_val, new_val, changed in compute_revision_diff(revs[0], v):
-                line = f"{name}: было [{old_val}] -> сейчас [{new_val}] {'<-- ИЗМЕНЕНО' if changed else '(без изменений)'}\n"
-                self.diff_text.insert(tk.END, line, "changed" if changed else ())
-        else:
-            self.diff_text.insert(tk.END, "Первичная отправка дела (предыдущих редакций в истории нет).")
 
     def _on_select_case(self):
         self.active_case_id = self.case_var.get()

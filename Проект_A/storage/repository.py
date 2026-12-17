@@ -29,14 +29,7 @@ class StorageA:
             """
             CREATE TABLE IF NOT EXISTS staff_codes (
                 code TEXT PRIMARY KEY,
-                role_name TEXT NOT NULL,
-                display_label TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS halls (
-                hall_code TEXT PRIMARY KEY,
-                hall_name TEXT NOT NULL,
-                seats INTEGER NOT NULL
+                role_name TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS films_catalog (
@@ -59,34 +52,28 @@ class StorageA:
             CREATE TABLE IF NOT EXISTS curator_cases (
                 case_id TEXT PRIMARY KEY,
                 curator_code TEXT NOT NULL,
-                status TEXT NOT NULL,
-                current_rev INTEGER NOT NULL DEFAULT 0,
-                b_comment TEXT DEFAULT '',
-                b_proposed_start_iso TEXT DEFAULT '',
-                c_decision TEXT DEFAULT '',
+                status TEXT NOT NULL, -- DRAFT, SENT_TO_B, ANSWERED_B
+                b_response TEXT DEFAULT '',
                 last_content_sig TEXT DEFAULT '',
                 updated_at TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS case_revisions (
+            CREATE TABLE IF NOT EXISTS outbox_commands_b (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 case_id TEXT NOT NULL,
-                rev INTEGER NOT NULL,
                 idempotency_key TEXT UNIQUE NOT NULL,
                 hall_code TEXT NOT NULL,
                 start_iso TEXT NOT NULL,
                 deadline_iso TEXT NOT NULL,
                 end_iso TEXT NOT NULL,
-                midnights_crossed INTEGER NOT NULL,
                 items_json TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
-                status_at_send TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (case_id) REFERENCES curator_cases(case_id)
             );
 
-            CREATE INDEX IF NOT EXISTS idx_revisions_case_rev
-                ON case_revisions(case_id, rev DESC);
+            CREATE INDEX IF NOT EXISTS idx_outbox_case
+                ON outbox_commands_b(case_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_pub_hall_start
                 ON published_schedule_b(hall_code, start_iso);
             """
@@ -96,18 +83,10 @@ class StorageA:
         with self.conn:
             cur = self.conn.cursor()
             cur.executemany(
-                "INSERT OR IGNORE INTO staff_codes VALUES (?, ?, ?)",
+                "INSERT OR IGNORE INTO staff_codes VALUES (?, ?)",
                 [
-                    ("CUR-01", "Куратор программы", "CUR-01 (Куратор показа)"),
-                    ("ADM-02", "Диспетчер зала B", "ADM-02 (Планировщик B)"),
-                    ("DIR-01", "Утверждающий C", "DIR-01 (Решения C)"),
-                ],
-            )
-            cur.executemany(
-                "INSERT OR IGNORE INTO halls VALUES (?, ?, ?)",
-                [
-                    ("Зал 1", "Большой зал №1", 240),
-                    ("Зал 2", "Камерный зал №2", 95),
+                    ("CUR-01", "Куратор программы"),
+                    ("ADM-02", "Диспетчер зала B"),
                 ],
             )
             cur.executemany(
@@ -131,52 +110,8 @@ class StorageA:
             if cur.fetchone() is None:
                 now_iso = datetime.now().isoformat(timespec="seconds")
                 cur.execute(
-                    "INSERT INTO curator_cases VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        "CASE-2026-001",
-                        "CUR-01",
-                        "RETURNED",
-                        1,
-                        "B (ADM-02): Окончание выходит за предел 00:15 и конфликтует с PUB-B-01 (00:30). Сократите программу или сдвиньте старт.",
-                        "2026-05-01T22:30",
-                        "C (DIR-01): Ожидает исправленную редакцию",
-                        "INITIAL-SEED-SIG",
-                        now_iso,
-                    ),
-                )
-                rev1_items = [
-                    {"order": 1, "film_code": "F1", "title": "Ночной экспресс (короткий метр)", "duration_min": 30, "copy_code": "CP-101"},
-                    {"order": 2, "film_code": "F3", "title": "Хроники северного ветра", "duration_min": 85, "copy_code": "CP-103"},
-                ]
-                payload = {
-                    "case_id": "CASE-2026-001",
-                    "revision": 1,
-                    "sender_code": "CUR-01",
-                    "recipient_system": "PROJECT_B",
-                    "hall_code": "Зал 1",
-                    "start_datetime": "2026-05-01T23:00",
-                    "deadline_datetime": "2026-05-02T00:15",
-                    "items": rev1_items,
-                }
-                cur.execute(
-                    """INSERT INTO case_revisions
-                    (case_id, rev, idempotency_key, hall_code, start_iso, deadline_iso, end_iso,
-                     midnights_crossed, items_json, payload_json, status_at_send, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        "CASE-2026-001",
-                        1,
-                        "SEED-KEY-CASE-2026-001-R1",
-                        "Зал 1",
-                        "2026-05-01T23:00",
-                        "2026-05-02T00:15",
-                        "2026-05-02T01:10",
-                        1,
-                        json.dumps(rev1_items, ensure_ascii=False),
-                        json.dumps(payload, ensure_ascii=False),
-                        "SENT_TO_B",
-                        now_iso,
-                    ),
+                    "INSERT INTO curator_cases VALUES (?, ?, 'DRAFT', '', '', ?)",
+                    ("CASE-2026-001", "CUR-01", now_iso),
                 )
 
     def get_catalog_dict(self) -> Dict[str, FilmItem]:
@@ -200,9 +135,9 @@ class StorageA:
         row = self.conn.execute("SELECT * FROM curator_cases WHERE case_id = ?", (case_id,)).fetchone()
         return dict(row) if row else None
 
-    def get_revisions(self, case_id: str) -> List[dict]:
+    def get_sent_commands(self, case_id: str) -> List[dict]:
         rows = self.conn.execute(
-            "SELECT * FROM case_revisions WHERE case_id = ? ORDER BY rev DESC", (case_id,)
+            "SELECT * FROM outbox_commands_b WHERE case_id = ? ORDER BY id DESC", (case_id,)
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -212,24 +147,28 @@ class StorageA:
             new_id = f"CASE-{ACADEMIC_YEAR}-{n:03d}"
             now_iso = datetime.now().isoformat(timespec="seconds")
             self.conn.execute(
-                "INSERT INTO curator_cases VALUES (?, ?, 'DRAFT', 0, '', '', '', '', ?)",
+                "INSERT INTO curator_cases VALUES (?, ?, 'DRAFT', '', '', ?)",
                 (new_id, curator_code, now_iso),
             )
             return new_id
 
-    def update_case_status(self, case_id: str, status: str, **extra_fields):
+    def save_draft(self, case_id: str):
         now_iso = datetime.now().isoformat(timespec="seconds")
-        sets = ["status = ?", "updated_at = ?"]
-        vals = [status, now_iso]
-        for k, v in extra_fields.items():
-            sets.append(f"{k} = ?")
-            vals.append(v)
-        vals.append(case_id)
         with self.conn:
-            self.conn.execute(f"UPDATE curator_cases SET {', '.join(sets)} WHERE case_id = ?", vals)
+            self.conn.execute(
+                "UPDATE curator_cases SET status = 'DRAFT', updated_at = ? WHERE case_id = ?",
+                (now_iso, case_id),
+            )
+
+    def record_b_response(self, case_id: str, response_text: str):
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        with self.conn:
+            self.conn.execute(
+                "UPDATE curator_cases SET status = 'ANSWERED_B', b_response = ?, updated_at = ? WHERE case_id = ?",
+                (response_text, now_iso, case_id),
+            )
 
     def find_next_published_b(self, hall_code: str, after_dt: datetime) -> str:
-        """Индексный SQL-поиск ближайшего опубликованного показа в B (O(log N))."""
         threshold_iso = (after_dt - timedelta(hours=2)).isoformat(timespec="minutes")
         row = self.conn.execute(
             """SELECT schedule_id, title, start_iso
@@ -249,7 +188,8 @@ class StorageA:
         sender_code: str,
         variant: VariantDraft,
         catalog: Dict[str, FilmItem],
-    ) -> Tuple[bool, int, str]:
+    ) -> Tuple[bool, str]:
+        """Отправляет выбранный вариант в B. Двойной клик с тем же составом не создаёт дубль."""
         if not variant.film_codes:
             raise ValueError("Нельзя отправить пустую подборку фильмов.")
 
@@ -262,16 +202,14 @@ class StorageA:
                 raise ValueError(f"Дело {case_id} не найдено.")
 
             if case_row["status"] == "SENT_TO_B" and case_row["last_content_sig"] == content_sig:
-                last_rev = cur.execute(
-                    "SELECT rev, idempotency_key FROM case_revisions WHERE case_id = ? ORDER BY rev DESC LIMIT 1",
+                last_cmd = cur.execute(
+                    "SELECT idempotency_key FROM outbox_commands_b WHERE case_id = ? ORDER BY id DESC LIMIT 1",
                     (case_id,),
                 ).fetchone()
-                return False, last_rev["rev"], last_rev["idempotency_key"]
+                return False, last_cmd["idempotency_key"]
 
-            next_rev = int(case_row["current_rev"]) + 1
-            payload, idem_key, end_dt, midnights = build_api_payload(
+            payload, idem_key, end_dt, _ = build_api_payload(
                 case_id=case_id,
-                revision=next_rev,
                 sender_code=sender_code,
                 variant=variant,
                 catalog=catalog,
@@ -279,33 +217,27 @@ class StorageA:
             now_iso = datetime.now().isoformat(timespec="seconds")
 
             cur.execute(
-                """INSERT INTO case_revisions
-                (case_id, rev, idempotency_key, hall_code, start_iso, deadline_iso, end_iso,
-                 midnights_crossed, items_json, payload_json, status_at_send, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO outbox_commands_b
+                (case_id, idempotency_key, hall_code, start_iso, deadline_iso, end_iso, items_json, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     case_id,
-                    next_rev,
                     idem_key,
                     variant.hall_code,
                     variant.start_dt.isoformat(timespec="minutes"),
                     variant.deadline_dt.isoformat(timespec="minutes"),
                     end_dt.isoformat(timespec="minutes"),
-                    midnights,
                     json.dumps(payload["items"], ensure_ascii=False),
                     json.dumps(payload, ensure_ascii=False),
-                    "SENT_TO_B",
                     now_iso,
                 ),
             )
             cur.execute(
                 """UPDATE curator_cases
                    SET status = 'SENT_TO_B',
-                       current_rev = ?,
-                       b_comment = '',
                        last_content_sig = ?,
                        updated_at = ?
                    WHERE case_id = ?""",
-                (next_rev, content_sig, now_iso, case_id),
+                (content_sig, now_iso, case_id),
             )
-            return True, next_rev, idem_key
+            return True, idem_key

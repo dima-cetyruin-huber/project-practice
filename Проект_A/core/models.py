@@ -25,7 +25,6 @@ class VariantDraft:
     film_codes: List[str] = field(default_factory=list)
 
     def content_signature(self, case_id: str) -> str:
-        """Каноническая сигнатура состава заявки для проверки идемпотентности (Ф-13)."""
         return (
             f"{case_id}|{self.hall_code}|"
             f"{self.start_dt.isoformat(timespec='minutes')}|"
