@@ -1,17 +1,4 @@
-import sys
-from pathlib import Path
-
-ROOT_DIR = Path(__file__).resolve().parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
-from UI.app import CuratorCabinetApp  # noqa: E402
-
-
-def main():
-    app = CuratorCabinetApp()
-    app.mainloop()
-
+from Проект_A.UI.app import run_app
 
 if __name__ == "__main__":
-    main()
+    run_app()
