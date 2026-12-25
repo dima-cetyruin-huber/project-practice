@@ -1,17 +1,4 @@
-import os
-import sys
-
-ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-if ROOT_DIR not in sys.path:
-    sys.path.insert(0, ROOT_DIR)
-
-from UI.main_window import HallConsoleApp
-
-
-def main():
-    app = HallConsoleApp()
-    app.mainloop()
-
+from Проект_C.UI.main_window import run_app
 
 if __name__ == "__main__":
-    main()
+    run_app()
