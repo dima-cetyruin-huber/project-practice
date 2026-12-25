@@ -1,0 +1,32 @@
+{
+  "catalog": [
+    {"filmCode": "F-101", "filmTitle": "Космическая одиссея", "durationMin": 105, "hallName": "Зал 1"},
+    {"filmCode": "F-204", "filmTitle": "Ночной экспресс", "durationMin": 55, "hallName": "Зал 1"},
+    {"filmCode": "F1", "filmTitle": "Ночной экспресс (короткий метр)", "durationMin": 30, "hallName": "Зал 1"},
+    {"filmCode": "F2", "filmTitle": "Полуночный маяк", "durationMin": 35, "hallName": "Зал 1"},
+    {"filmCode": "F3", "filmTitle": "Хроники северного ветра", "durationMin": 85, "hallName": "Зал 2"},
+    {"filmCode": "F4", "filmTitle": "Тень на плёнке (ретроспектива)", "durationMin": 50, "hallName": "Зал 2"},
+    {"filmCode": "F5", "filmTitle": "Город без сна", "durationMin": 40, "hallName": "Зал 2"},
+    {"filmCode": "M-01", "filmTitle": "Космический рубеж", "durationMin": 115, "hallName": "Зал 1"},
+    {"filmCode": "M-02", "filmTitle": "Солярис (4K реставрация)", "durationMin": 105, "hallName": "Зал 1"},
+    {"filmCode": "M-03", "filmTitle": "Сталкер", "durationMin": 140, "hallName": "Зал 2"},
+    {"filmCode": "M-04", "filmTitle": "Зеркало", "durationMin": 105, "hallName": "Зал 1"},
+    {"filmCode": "M-05", "filmTitle": "Дюна: Часть вторая", "durationMin": 166, "hallName": "Зал 1 (IMAX)"}
+  ],
+  "cases": [
+    {
+      "caseId": "CASE-2026-002",
+      "version": 2,
+      "status": "CONFIRMED",
+      "title": "Контрольная запись К2 (Ночной спецпоказ)",
+      "author": "CUR-01",
+      "screeningDate": "2026-12-24T22:15:00+07:00",
+      "hallId": 2,
+      "items": [
+        {"filmCode": "F-101", "filmTitle": "Космическая одиссея", "durationMin": 105},
+        {"filmCode": "F-204", "filmTitle": "Ночной экспресс", "durationMin": 55}
+      ],
+      "sanitizedSummary": "Утверждено для Зала 2, переход через полночь проверен."
+    }
+  ]
+}
