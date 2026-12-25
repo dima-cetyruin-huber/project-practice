@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
+
 @dataclass(slots=True)
 class SessionSlot:
     position: int
@@ -11,6 +12,7 @@ class SessionSlot:
     start_at: str = ""
     end_at: str = ""
 
+
 @dataclass(frozen=True)
 class F04Result:
     is_success: bool
@@ -20,5 +22,10 @@ class F04Result:
     error_type: Optional[str] = None       # FORMAT_ERROR | BUSINESS_REJECT
     reject_reason: Optional[str] = None
 
+
+class ConcurrencyError(Exception):
+    """Ф-03: Состояние записи изменилось до подтверждения."""
+
+
 class OverlapError(Exception):
-    """Ф-01: Пересечение сеансов в одном зале."""
+    """Ф-01 / Ф-02: Пересечение сеансов в одном зале."""

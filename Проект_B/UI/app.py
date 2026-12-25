@@ -1,460 +1,237 @@
-import json
 import tkinter as tk
-from datetime import datetime
 from tkinter import ttk, messagebox
-from typing import List, Optional
+from common.http_client import ApiError
+from Проект_B.storage.database import PlannerDatabase
 
-from core import SessionSlot, ScheduleCalculator, OverlapError
-from core.calculator import DATE_FMT
-from storage import Database
-from .widgets import create_treeview
 
-class CinemaApp(tk.Tk):
-    def __init__(self, db: Optional[Database] = None):
+class PlannerMainWindow(tk.Tk):
+    """Главное окно Проекта B (V2) — работа с единым HTTP-сервером (MECH-01 / EDIT-01)."""
+
+    def __init__(self, base_url: str = "http://127.0.0.1:8080"):
         super().__init__()
-        self.title("Проект B — Планировщик кинотеатра (V1)")
-        self.geometry("1120x720")
-        self.db = db or Database()
+        self.title("Проект B — Планировщик кинотеатра (Клиент-сервер V2)")
+        self.geometry("1160x740")
+        self.minsize(1024, 680)
 
-        self.selected_program_id: Optional[int] = None
-        self.editing_program_id: Optional[int] = None
-        self.editing_request_no: Optional[str] = None
-        self.editor_slots: List[SessionSlot] = []
-
-        halls = self.db.get_halls()
-        self.halls_map = {h["name"]: h["id"] for h in halls}
-        self.halls_rev = {h["id"]: h["name"] for h in halls}
-
-        self.movies_by_id = {m["id"]: m for m in self.db.get_movies()}
-        self.movies_map = {f"{m['title']} ({m['duration_min']} мин.)": m for m in self.movies_by_id.values()}
+        self.db = PlannerDatabase(profile="EDIT-01", base_url=base_url)
+        self.cases_cache: dict[str, dict] = {}
+        self.audit_offset = 0
+        self.audit_limit = 25
 
         self._build_ui()
-        self.refresh_b1()
+        self.refresh_cases()
 
-    def _build_ui(self):
+    def _build_ui(self) -> None:
+        top_bar = ttk.Frame(self, padding=8)
+        top_bar.pack(fill=tk.X)
+
+        ttk.Label(top_bar, text="Планировщик кинотеатра — Текущий профиль:", font=("Segoe UI", 10, "bold")).pack(
+            side=tk.LEFT
+        )
+        self.profile_var = tk.StringVar(value="EDIT-01")
+        combo_profile = ttk.Combobox(
+            top_bar, textvariable=self.profile_var, values=["MECH-01", "EDIT-01"], state="readonly", width=12
+        )
+        combo_profile.pack(side=tk.LEFT, padx=8)
+        combo_profile.bind("<<ComboboxSelected>>", self.on_profile_changed)
+
+        ttk.Button(top_bar, text="Обновить входящие (F5)", command=self.refresh_cases).pack(side=tk.RIGHT)
+
         self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
 
-        self.tabs = {
-            "b1": ttk.Frame(self.notebook),
-            "b2": ttk.Frame(self.notebook),
-            "b3": ttk.Frame(self.notebook),
-        }
-        self.notebook.add(self.tabs["b1"], text="B1. Суточная афиша")
-        self.notebook.add(self.tabs["b2"], text="B2. Разбор заявки и карточка")
-        self.notebook.add(self.tabs["b3"], text="B3. Проверка и проведение")
+        # Вкладка B2: Карточка и входящие
+        self.tab_b2 = ttk.Frame(self.notebook, padding=8)
+        self.notebook.add(self.tab_b2, text="B2: Карточка и входящие")
+        self._build_tab_inbox()
 
-        self._build_b1()
-        self._build_b2()
-        self._build_b3()
+        # Вкладка B3: Журнал аудита
+        self.tab_b3 = ttk.Frame(self.notebook, padding=8)
+        self.notebook.add(self.tab_b3, text="B3: Журнал и отчёты")
+        self._build_tab_audit()
 
-    # --- B1: Суточная афиша ---
-    def _build_b1(self):
-        tab = self.tabs["b1"]
-        ff = ttk.LabelFrame(tab, text="Отбор программ", padding=8)
-        ff.pack(fill=tk.X, padx=8, pady=6)
+        # Вкладка B4: Справочники и импорт (только EDIT-01)
+        self.tab_b4 = ttk.Frame(self.notebook, padding=8)
+        self.notebook.add(self.tab_b4, text="B4: Справочники / Импорт (EDIT-01)")
+        self._build_tab_admin()
 
-        ttk.Label(ff, text="Зал:").grid(row=0, column=0, padx=4)
-        self.b1_hall_var = tk.StringVar(value="Все")
-        ttk.Combobox(ff, textvariable=self.b1_hall_var, values=["Все", *self.halls_map], state="readonly", width=18).grid(row=0, column=1, padx=4)
-
-        ttk.Label(ff, text="Дата (ГГГГ-ММ-ДД):").grid(row=0, column=2, padx=4)
-        self.b1_date_var = tk.StringVar()
-        ttk.Entry(ff, textvariable=self.b1_date_var, width=14).grid(row=0, column=3, padx=4)
-
-        ttk.Label(ff, text="Фильм:").grid(row=0, column=4, padx=4)
-        self.b1_movie_var = tk.StringVar(value="Все")
-        ttk.Combobox(ff, textvariable=self.b1_movie_var, values=["Все", *self.movies_map], state="readonly", width=28).grid(row=0, column=5, padx=4)
-
-        ttk.Button(ff, text="Найти", command=self.refresh_b1).grid(row=0, column=6, padx=6)
-        ttk.Button(ff, text="Сброс", command=self.reset_b1).grid(row=0, column=7, padx=4)
-
-        bar = ttk.Frame(tab)
-        bar.pack(fill=tk.X, padx=8, pady=4)
-        self.b1_count_lbl = ttk.Label(bar, text="Найдено совпадений: 0", font=("Segoe UI", 10, "bold"))
-        self.b1_count_lbl.pack(side=tk.LEFT)
-
-        ttk.Button(bar, text="+ Новая программа (B3)", command=self.open_new_in_b3).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(bar, text="Открыть разбор (B2)", command=self.open_selected_in_b2).pack(side=tk.RIGHT, padx=4)
-
-        self.b1_tree = create_treeview(tab, [
-            ("code", "Ключ программы", 140),
-            ("date", "Дата афиши", 130),
-            ("hall", "Зал", 170),
-            ("start", "Начало", 100),
-            ("status", "Статус", 130),
-            ("basis", "Заявка A", 150),
-        ], height=18)
-        self.b1_tree.pack(fill=tk.BOTH, expand=True, padx=8, pady=6)
-        self.b1_tree.bind("<<TreeviewSelect>>", lambda _: self._sync_b1_selection())
-        self.b1_tree.bind("<Double-1>", lambda _: self.open_selected_in_b2())
-
-        self.b1_empty_lbl = ttk.Label(tab, text="", foreground="firebrick")
-        self.b1_empty_lbl.pack(pady=4)
-
-    def _sync_b1_selection(self):
-        sel = self.b1_tree.selection()
-        if sel:
-            self.selected_program_id = int(sel[0])
-
-    def reset_b1(self):
-        self.b1_hall_var.set("Все")
-        self.b1_date_var.set("")
-        self.b1_movie_var.set("Все")
-        self.refresh_b1()
-
-    def refresh_b1(self):
-        hall_id = self.halls_map.get(self.b1_hall_var.get())
-        movie_row = self.movies_map.get(self.b1_movie_var.get())
-        rows = self.db.get_programs(hall_id, self.b1_date_var.get(), movie_row["id"] if movie_row else None)
-
-        self.b1_tree.delete(*self.b1_tree.get_children())
-        for r in rows:
-            self.b1_tree.insert("", tk.END, iid=str(r["id"]), values=(
-                r["code"], r["program_date"], r["hall_name"], r["start_time"],
-                r["status"], r["source_request_no"] or "—",
-            ))
-
-        self.b1_count_lbl.config(text=f"Найдено совпадений: {len(rows)}")
-        self.b1_empty_lbl.config(
-            text="" if rows else "По заданным условиям программ не найдено. Измените отбор или нажмите «Сброс»."
+        self.status_var = tk.StringVar(value="Готово")
+        ttk.Label(self, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W, padding=4).pack(
+            fill=tk.X, side=tk.BOTTOM
         )
+        self.bind("<F5>", lambda _e: self.refresh_cases())
 
-        if self.selected_program_id and self.b1_tree.exists(str(self.selected_program_id)):
-            self.b1_tree.selection_set(str(self.selected_program_id))
-            self.b1_tree.see(str(self.selected_program_id))
+    def _build_tab_inbox(self) -> None:
+        cols = ("caseId", "version", "hallId", "screeningDate", "status", "title")
+        self.tree_cases = ttk.Treeview(self.tab_b2, columns=cols, show="headings", height=13)
+        self.tree_cases.heading("caseId", text="ID дела")
+        self.tree_cases.heading("version", text="Версия")
+        self.tree_cases.heading("hallId", text="Зал")
+        self.tree_cases.heading("screeningDate", text="Старт (ISO)")
+        self.tree_cases.heading("status", text="Статус")
+        self.tree_cases.heading("title", text="Заявка куратора")
+        self.tree_cases.column("version", width=65, anchor=tk.CENTER)
+        self.tree_cases.column("hallId", width=60, anchor=tk.CENTER)
+        self.tree_cases.pack(fill=tk.BOTH, expand=True)
 
-    def open_selected_in_b2(self):
-        if not self.selected_program_id:
-            messagebox.showinfo("Выбор", "Выберите программу в таблице B1.")
-            return
-        self.load_b2_program(self.selected_program_id)
-        self.notebook.select(self.tabs["b2"])
+        panel = ttk.LabelFrame(self.tab_b2, text="Решение по выбранной заявке (оптимистическая блокировка)", padding=8)
+        panel.pack(fill=tk.X, pady=(8, 0))
 
-    # --- B2: Разбор заявки и карточка ---
-    def _build_b2(self):
-        tab = self.tabs["b2"]
-        top = ttk.LabelFrame(tab, text="Вход из модуля A по номеру заявки (демо: REQ-101)", padding=8)
-        top.pack(fill=tk.X, padx=8, pady=6)
+        ttk.Label(panel, text="Причина возврата / отказа (обязательно для RETURN / REJECT):").pack(anchor=tk.W)
+        self.entry_reason = ttk.Entry(panel)
+        self.entry_reason.pack(fill=tk.X, pady=4)
 
-        ttk.Label(top, text="Номер заявки A:").pack(side=tk.LEFT, padx=4)
-        self.b2_req_var = tk.StringVar(value="REQ-101")
-        ttk.Entry(top, textvariable=self.b2_req_var, width=16).pack(side=tk.LEFT, padx=4)
-        ttk.Button(top, text="Открыть и сравнить", command=self.load_request_a_in_b2).pack(side=tk.LEFT, padx=4)
-        ttk.Button(top, text="Вернуть на исправление (A)", command=self.return_request_a_dialog).pack(side=tk.LEFT, padx=4)
-        ttk.Button(top, text="Передать в B3 (без ручного копирования)", command=self.transfer_req_to_b3).pack(side=tk.LEFT, padx=4)
+        btn_row = ttk.Frame(panel)
+        btn_row.pack(fill=tk.X, pady=(4, 0))
+        ttk.Button(
+            btn_row,
+            text="Передать в зал C (APPROVE)",
+            command=lambda: self.on_review_action("APPROVE"),
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            btn_row,
+            text="Вернуть на правку в A (RETURN)",
+            command=lambda: self.on_review_action("RETURN"),
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            btn_row,
+            text="Отклонить заявку (REJECT)",
+            command=lambda: self.on_review_action("REJECT"),
+        ).pack(side=tk.LEFT)
 
-        self.b2_compare_text = tk.Text(tab, height=6, bg="#f8f9fa")
-        self.b2_compare_text.pack(fill=tk.X, padx=8, pady=4)
+    def _build_tab_audit(self) -> None:
+        cols = ("eventId", "timestamp", "caseId", "version", "actorProfile", "action", "reason")
+        self.tree_audit = ttk.Treeview(self.tab_b3, columns=cols, show="headings", height=15)
+        for col, title in [
+            ("eventId", "ID"),
+            ("timestamp", "Время"),
+            ("caseId", "Дело"),
+            ("version", "Версия"),
+            ("actorProfile", "Роль"),
+            ("action", "Операция"),
+            ("reason", "Примечание"),
+        ]:
+            self.tree_audit.heading(col, text=title)
+        self.tree_audit.column("eventId", width=50)
+        self.tree_audit.column("version", width=60)
+        self.tree_audit.pack(fill=tk.BOTH, expand=True)
 
-        mid = ttk.LabelFrame(tab, text="Сеансы выбранной программы (полная дата окончания, паузы, переход через полночь)", padding=8)
-        mid.pack(fill=tk.BOTH, expand=True, padx=8, pady=6)
+        nav = ttk.Frame(self.tab_b3, padding=(0, 8, 0, 0))
+        nav.pack(fill=tk.X)
+        ttk.Button(nav, text="← Назад", command=self.on_audit_prev).pack(side=tk.LEFT)
+        ttk.Button(nav, text="Вперёд →", command=self.on_audit_next).pack(side=tk.LEFT, padx=8)
+        ttk.Button(nav, text="Загрузить журнал аудита", command=self.refresh_audit).pack(side=tk.RIGHT)
 
-        self.b2_info_lbl = ttk.Label(mid, text="Программа не выбрана", font=("Segoe UI", 10, "bold"))
-        self.b2_info_lbl.pack(anchor=tk.W, pady=4)
-
-        self.b2_tree = create_treeview(mid, [
-            ("pos", "№", 50),
-            ("movie", "Фильм", 220),
-            ("dur", "Длит. (мин)", 100),
-            ("clean", "Пауза (мин)", 100),
-            ("start", "Начало (дата/время)", 160),
-            ("end", "Окончание (дата/время)", 160),
-            ("midnight", "Через полночь", 110),
-        ], height=10)
-        self.b2_tree.pack(fill=tk.BOTH, expand=True)
-
-        actions = ttk.Frame(tab)
-        actions.pack(fill=tk.X, padx=8, pady=6)
-        ttk.Button(actions, text="← Вернуться в B1 (сохранить выделение)", command=self.back_to_b1).pack(side=tk.LEFT, padx=4)
-        ttk.Button(actions, text="Редактировать в B3", command=self.edit_current_in_b3).pack(side=tk.LEFT, padx=4)
-        ttk.Button(actions, text="Отменить программу (освободить слот)", command=self.cancel_current_program).pack(side=tk.LEFT, padx=4)
-
-    def back_to_b1(self):
-        self.refresh_b1()
-        self.notebook.select(self.tabs["b1"])
-
-    def load_b2_program(self, program_id: int):
-        self.selected_program_id = program_id
-        prog, items = self.db.get_program_details(program_id)
-        if not prog:
-            return
-        self.b2_info_lbl.config(
-            text=f"Ключ: {prog['code']} | Зал: {prog['hall_name']} | Дата: {prog['program_date']} | Статус: {prog['status']}"
+    def _build_tab_admin(self) -> None:
+        ttk.Label(
+            self.tab_b4,
+            text="Административные функции редактора афиши (Ф-06, Ф-07). Для MECH-01 недоступно.",
+        ).pack(anchor=tk.W, pady=(0, 8))
+        self.btn_import = ttk.Button(
+            self.tab_b4,
+            text="Выполнить тестовый пакетный импорт афиши (POST /api/v1/import)",
+            command=self.on_test_import,
         )
-        self.b2_tree.delete(*self.b2_tree.get_children())
-        base_date = prog["program_date"]
-        for it in items:
-            self.b2_tree.insert("", tk.END, values=(
-                it["position"], it["movie_title"], it["duration_min"],
-                it["cleanup_min"], it["start_at"], it["end_at"],
-                "ДА (> 00:00)" if it["end_at"][:10] > base_date else "Нет",
-            ))
+        self.btn_import.pack(anchor=tk.W)
 
-    def load_request_a_in_b2(self):
-        req_no = self.b2_req_var.get().strip()
-        req = self.db.get_request_a(req_no)
-        self.b2_compare_text.delete("1.0", tk.END)
-        if not req:
-            self.b2_compare_text.insert(tk.END, f"Заявка {req_no} не найдена в модуле A.")
-            return
+    def on_profile_changed(self, _event=None) -> None:
+        role = self.profile_var.get()
+        self.db.set_profile(role)
+        # Разграничение прав в UI (Ф-21): вкладка B4 активна только для EDIT-01
+        state = "normal" if role == "EDIT-01" else "disabled"
+        self.notebook.tab(self.tab_b4, state=state)
+        self.btn_import.configure(state=state)
+        self.status_var.set(f"Переключён профиль: {role}")
 
-        req_titles = [self.movies_by_id[mid]["title"] for mid in json.loads(req["movie_ids_json"]) if mid in self.movies_by_id]
-        lines = [
-            f"ЗАЯВКА ИЗ МОДУЛЯ A: {req['request_no']} (Статус: {req['status']})",
-            f"Зал: {self.halls_rev.get(req['hall_id'])} | Дата: {req['program_date']} | Старт: {req['start_time']} | Пауза: {req['cleanup_min']} мин.",
-            f"Фильмы: {', '.join(req_titles)}",
-        ]
-        if req["return_reason"]:
-            lines.append(f"Причина возврата: {req['return_reason']}")
-
-        if self.selected_program_id:
-            prog, items = self.db.get_program_details(self.selected_program_id)
-            cur_titles = [i["movie_title"] for i in items]
-            match = req["hall_id"] == prog["hall_id"] and req["program_date"] == prog["program_date"] and req_titles == cur_titles
-            lines.append(f"Сверка с {prog['code']}: {'СОВПАДАЕТ' if match else 'ЕСТЬ РАСХОЖДЕНИЯ'}")
-
-        self.b2_compare_text.insert(tk.END, "\n".join(lines))
-
-    def return_request_a_dialog(self):
-        req_no = self.b2_req_var.get().strip()
-        if not self.db.get_request_a(req_no):
-            messagebox.showerror("Ошибка", "Сначала откройте существующую заявку A.")
-            return
-        win = tk.Toplevel(self)
-        win.title(f"Возврат заявки {req_no}")
-        ttk.Label(win, text="Укажите обязательную причину возврата:").pack(padx=10, pady=6)
-        reason_var = tk.StringVar()
-        ttk.Entry(win, textvariable=reason_var, width=45).pack(padx=10, pady=4)
-
-        def submit():
-            reason = reason_var.get().strip()
-            if not reason:
-                messagebox.showwarning("Внимание", "Причина возврата обязательна.", parent=win)
-                return
-            self.db.return_request_a(req_no, reason)
-            win.destroy()
-            self.load_request_a_in_b2()
-
-        ttk.Button(win, text="Подтвердить возврат", command=submit).pack(pady=8)
-
-    def transfer_req_to_b3(self):
-        req_no = self.b2_req_var.get().strip()
-        req = self.db.get_request_a(req_no)
-        if not req:
-            messagebox.showerror("Ошибка", "Заявка не найдена.")
-            return
-
-        self.editing_program_id = None
-        self.editing_request_no = req_no
-        self.b3_hall_var.set(self.halls_rev[req["hall_id"]])
-        self.b3_date_var.set(req["program_date"])
-        self.b3_start_var.set(req["start_time"])
-        self.editor_slots = [
-            SessionSlot(idx, mid, self.movies_by_id[mid]["title"], self.movies_by_id[mid]["duration_min"], req["cleanup_min"])
-            for idx, mid in enumerate(json.loads(req["movie_ids_json"]), start=1)
-            if mid in self.movies_by_id
-        ]
-        self._refresh_b3_list()
-        self.notebook.select(self.tabs["b3"])
-
-    def edit_current_in_b3(self):
-        if not self.selected_program_id:
-            return
-        prog, items = self.db.get_program_details(self.selected_program_id)
-        self.editing_program_id = prog["id"]
-        self.editing_request_no = prog["source_request_no"]
-        self.b3_hall_var.set(prog["hall_name"])
-        self.b3_date_var.set(prog["program_date"])
-        self.b3_start_var.set(prog["start_time"])
-        self.editor_slots = [
-            SessionSlot(i["position"], i["movie_id"], i["movie_title"], i["duration_min"], i["cleanup_min"])
-            for i in items
-        ]
-        self._refresh_b3_list()
-        self.notebook.select(self.tabs["b3"])
-
-    def cancel_current_program(self):
-        if not self.selected_program_id:
-            return
-        prog, _ = self.db.get_program_details(self.selected_program_id)
-        if prog["status"] == "CANCELLED":
-            messagebox.showinfo("Инфо", "Программа уже отменена.")
-            return
-        if not messagebox.askyesno("Подтверждение", f"Отменить программу {prog['code']} и освободить занятый период?"):
-            return
-        self.db.cancel_program(prog["id"])
-        self.load_b2_program(prog["id"])
-        self.refresh_b1()
-        messagebox.showinfo("Отменено", f"Программа {prog['code']} отменена. Временной интервал освобождён.")
-
-    # --- B3: Проверка и проведение ---
-    def _build_b3(self):
-        tab = self.tabs["b3"]
-        form = ttk.LabelFrame(tab, text="Параметры суточной программы (* — обязательные поля)", padding=8)
-        form.pack(fill=tk.X, padx=8, pady=6)
-
-        ttk.Label(form, text="Зал *:").grid(row=0, column=0, padx=4, sticky=tk.W)
-        self.b3_hall_var = tk.StringVar(value=next(iter(self.halls_map)))
-        ttk.Combobox(form, textvariable=self.b3_hall_var, values=list(self.halls_map), state="readonly", width=18).grid(row=0, column=1, padx=4)
-
-        ttk.Label(form, text="Дата афиши * (ГГГГ-ММ-ДД):").grid(row=0, column=2, padx=4)
-        self.b3_date_var = tk.StringVar(value="2026-12-15")
-        self.b3_date_entry = tk.Entry(form, textvariable=self.b3_date_var, width=14)
-        self.b3_date_entry.grid(row=0, column=3, padx=4)
-
-        ttk.Label(form, text="Время старта * (ЧЧ:ММ):").grid(row=0, column=4, padx=4)
-        self.b3_start_var = tk.StringVar(value="22:00")
-        self.b3_start_entry = tk.Entry(form, textvariable=self.b3_start_var, width=10)
-        self.b3_start_entry.grid(row=0, column=5, padx=4)
-
-        add_bar = ttk.LabelFrame(tab, text="Состав и порядок фильмов в программе", padding=8)
-        add_bar.pack(fill=tk.X, padx=8, pady=4)
-
-        ttk.Label(add_bar, text="Фильм *:").pack(side=tk.LEFT, padx=4)
-        self.b3_movie_var = tk.StringVar(value=next(iter(self.movies_map)))
-        ttk.Combobox(add_bar, textvariable=self.b3_movie_var, values=list(self.movies_map), state="readonly", width=30).pack(side=tk.LEFT, padx=4)
-
-        ttk.Label(add_bar, text="Пауза/уборка * (мин.):").pack(side=tk.LEFT, padx=4)
-        self.b3_clean_var = tk.StringVar(value="20")
-        self.b3_clean_entry = tk.Entry(add_bar, textvariable=self.b3_clean_var, width=6)
-        self.b3_clean_entry.pack(side=tk.LEFT, padx=4)
-
-        ttk.Button(add_bar, text="+ Добавить фильм", command=self.b3_add_movie).pack(side=tk.LEFT, padx=4)
-        ttk.Button(add_bar, text="↑ Выше", command=lambda: self.b3_move(-1)).pack(side=tk.LEFT, padx=2)
-        ttk.Button(add_bar, text="↓ Ниже", command=lambda: self.b3_move(1)).pack(side=tk.LEFT, padx=2)
-        ttk.Button(add_bar, text="Удалить", command=self.b3_remove_movie).pack(side=tk.LEFT, padx=4)
-
-        self.b3_tree = create_treeview(tab, [
-            ("pos", "Порядок", 90),
-            ("title", "Фильм", 280),
-            ("dur", "Длительность (мин.)", 160),
-            ("clean", "Пауза (мин.)", 140),
-        ], height=7)
-        self.b3_tree.pack(fill=tk.X, padx=8, pady=4)
-
-        prev_frame = ttk.LabelFrame(tab, text="Предварительный расчёт расписания (без записи в БД — Ф-03 / Ф-04)", padding=6)
-        prev_frame.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
-        self.b3_preview_text = tk.Text(prev_frame, height=8, bg="#eef6ff")
-        self.b3_preview_text.pack(fill=tk.BOTH, expand=True)
-
-        btns = ttk.Frame(tab)
-        btns.pack(fill=tk.X, padx=8, pady=6)
-        ttk.Button(btns, text="Рассчитать расписание (предпросмотр)", command=self.b3_preview_calc).pack(side=tk.LEFT, padx=4)
-        ttk.Button(btns, text="Сохранить черновик", command=lambda: self.b3_commit(publish=False)).pack(side=tk.LEFT, padx=4)
-        ttk.Button(btns, text="Опубликовать сеансы", command=lambda: self.b3_commit(publish=True)).pack(side=tk.LEFT, padx=4)
-        ttk.Button(btns, text="Отмена (не менять БД)", command=self.b3_cancel_edit).pack(side=tk.RIGHT, padx=4)
-
-    def open_new_in_b3(self):
-        self.editing_program_id = None
-        self.editing_request_no = None
-        self.editor_slots = []
-        self._refresh_b3_list()
-        self.notebook.select(self.tabs["b3"])
-
-    def _refresh_b3_list(self):
-        self.b3_tree.delete(*self.b3_tree.get_children())
-        for idx, s in enumerate(self.editor_slots, start=1):
-            s.position = idx
-            self.b3_tree.insert("", tk.END, iid=str(idx - 1), values=(idx, s.movie_title, s.duration_min, s.cleanup_min))
-
-    def b3_add_movie(self):
-        self.b3_clean_entry.config(bg="white")
+    def refresh_cases(self) -> None:
         try:
-            clean_min = int(self.b3_clean_var.get())
-            if clean_min < 0:
-                raise ValueError
-        except ValueError:
-            self.b3_clean_entry.config(bg="#ffcccc")
-            messagebox.showerror("Ошибка ввода", "Пауза должна быть неотрицательным целым числом (в минутах).")
-            return
-
-        m = self.movies_map[self.b3_movie_var.get()]
-        self.editor_slots.append(SessionSlot(len(self.editor_slots) + 1, m["id"], m["title"], m["duration_min"], clean_min))
-        self._refresh_b3_list()
-
-    def b3_move(self, delta: int):
-        sel = self.b3_tree.selection()
-        if not sel:
-            return
-        idx = int(sel[0])
-        new_idx = idx + delta
-        if 0 <= new_idx < len(self.editor_slots):
-            self.editor_slots[idx], self.editor_slots[new_idx] = self.editor_slots[new_idx], self.editor_slots[idx]
-            self._refresh_b3_list()
-            self.b3_tree.selection_set(str(new_idx))
-
-    def b3_remove_movie(self):
-        sel = self.b3_tree.selection()
-        if sel:
-            del self.editor_slots[int(sel[0])]
-            self._refresh_b3_list()
-
-    def _validate_b3_fields(self) -> bool:
-        self.b3_date_entry.config(bg="white")
-        self.b3_start_entry.config(bg="white")
-        valid = True
-
-        try:
-            datetime.strptime(self.b3_date_var.get().strip(), DATE_FMT)
-        except ValueError:
-            self.b3_date_entry.config(bg="#ffcccc")
-            valid = False
-
-        try:
-            hh, mm = map(int, self.b3_start_var.get().strip().split(":"))
-            if not (0 <= hh <= 23 and 0 <= mm <= 59):
-                raise ValueError
-        except ValueError:
-            self.b3_start_entry.config(bg="#ffcccc")
-            valid = False
-
-        if not valid:
-            messagebox.showerror("Ошибка валидации", "Проверьте подсвеченные красным поля. Введённый ввод сохранён.")
-            return False
-        if not self.editor_slots:
-            messagebox.showerror("Ошибка валидации", "Добавьте хотя бы один фильм в программу.")
-            return False
-        return True
-
-    def b3_preview_calc(self):
-        if not self._validate_b3_fields():
-            return
-        calc_items, summary = ScheduleCalculator.calculate(
-            self.b3_date_var.get().strip(), self.b3_start_var.get().strip(), self.editor_slots
-        )
-        self.b3_preview_text.delete("1.0", tk.END)
-        lines = [
-            f"ТАБЛО: Дата {summary['program_date']} | Старт: {summary['first_start']} | Финиш: {summary['last_end']}",
-            f"Окончание (ЧЧ:ММ): {summary['end_time_hhmm']} | Суток прошло: {summary['days_passed']} | Сеансов: {summary['total_sessions']}",
-            "-" * 75,
-            *(f"{it.position}. {it.movie_title}: {it.start_at} -> {it.end_at} ({it.duration_min} мин + пауза {it.cleanup_min} мин)" for it in calc_items),
-        ]
-        self.b3_preview_text.insert(tk.END, "\n".join(lines))
-
-    def b3_commit(self, publish: bool):
-        if not self._validate_b3_fields():
-            return
-        hall_id = self.halls_map[self.b3_hall_var.get()]
-        try:
-            new_id = self.db.save_program(
-                program_id=self.editing_program_id,
-                hall_id=hall_id,
-                program_date=self.b3_date_var.get().strip(),
-                start_time=self.b3_start_var.get().strip(),
-                items=self.editor_slots,
-                publish=publish,
-                source_request_no=self.editing_request_no,
+            items = self.db.list_cases()
+            self.cases_cache = {c["caseId"]: c for c in items}
+            self.tree_cases.delete(*self.tree_cases.get_children())
+            for c in items:
+                self.tree_cases.insert(
+                    "",
+                    tk.END,
+                    iid=c["caseId"],
+                    values=(c["caseId"], f"v{c['version']}", c.get("hallId", 1), c["screeningDate"], c["status"], c["title"]),
+                )
+            self.status_var.set(
+                f"Подключено к серверу ({self.db.client.base_url}) | Профиль: {self.db.client.profile} | Заявок: {len(items)}"
             )
-            self.selected_program_id = new_id
-            self.refresh_b1()
-            self.load_b2_program(new_id)
-            messagebox.showinfo("Успешно", "Сеансы опубликованы!" if publish else "Черновик сохранён.")
-            self.notebook.select(self.tabs["b2"])
-        except OverlapError as e:
-            messagebox.showerror("Запрет публикации: пересечение сеансов (Ф-01)", str(e))
+        except ApiError as exc:
+            self.status_var.set(f"Ошибка: {exc.message}")
 
-    def b3_cancel_edit(self):
-        self.b3_preview_text.delete("1.0", tk.END)
-        self.refresh_b1()
-        self.notebook.select(self.tabs["b1"])
+    def on_review_action(self, decision: str) -> None:
+        sel = self.tree_cases.selection()
+        if not sel:
+            messagebox.showwarning("Выбор дела", "Выберите заявку в таблице входящих.")
+            return
+        case_id = sel[0]
+        case_obj = self.cases_cache[case_id]
+        expected_ver = int(case_obj["version"])
+        reason = self.entry_reason.get().strip()
+
+        try:
+            res = self.db.review_case(
+                case_id=case_id,
+                expected_version=expected_ver,
+                decision=decision,
+                reason=reason,
+            )
+            self.entry_reason.delete(0, tk.END)
+            self.refresh_cases()
+            messagebox.showinfo(
+                "Решение сохранено",
+                f"Дело {res['caseId']} переведено в статус {res['status']} (версия v{res['version']}).",
+            )
+        except ApiError as exc:
+            if exc.status_code == 409:
+                messagebox.showwarning(
+                    "Конфликт версий (409 Conflict)",
+                    f"{exc.message}\nАктуальная версия на сервере: v{exc.payload.get('currentVersion')}. Список будет обновлён.",
+                )
+                self.refresh_cases()
+            else:
+                messagebox.showerror("Ошибка операции", exc.message)
+
+    def refresh_audit(self) -> None:
+        try:
+            data = self.db.get_audit_page(limit=self.audit_limit, offset=self.audit_offset)
+            self.tree_audit.delete(*self.tree_audit.get_children())
+            for ev in data.get("items", []):
+                self.tree_audit.insert(
+                    "",
+                    tk.END,
+                    values=(
+                        ev["eventId"],
+                        ev["timestamp"],
+                        ev["caseId"],
+                        f"v{ev['version']}",
+                        ev["actorProfile"],
+                        ev["action"],
+                        ev.get("reason", ""),
+                    ),
+                )
+            self.status_var.set(f"Журнал аудита: показаны записи с {self.audit_offset + 1} (всего {data.get('total', 0)})")
+        except ApiError as exc:
+            messagebox.showerror("Ошибка журнала", exc.message)
+
+    def on_audit_prev(self) -> None:
+        self.audit_offset = max(0, self.audit_offset - self.audit_limit)
+        self.refresh_audit()
+
+    def on_audit_next(self) -> None:
+        self.audit_offset += self.audit_limit
+        self.refresh_audit()
+
+    def on_test_import(self) -> None:
+        try:
+            res = self.db.import_schedule([{"filmCode": "F-101", "hallId": 1}])
+            messagebox.showinfo("Импорт выполнен", f"Импортировано позиций: {res.get('imported', 0)}")
+        except ApiError as exc:
+            messagebox.showerror("Ошибка доступа / импорта", exc.message)
+
+
+def run_app() -> None:
+    app = PlannerMainWindow()
+    app.mainloop()
